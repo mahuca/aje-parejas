@@ -75,10 +75,12 @@ async function cerrar(instance) {
   await instance.close();
 }
 
-async function crearTorneoApi(base, nombres) {
+async function crearTorneoApi(base, nombres, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['x-admin-token'] = token;
   const res = await fetch(base + '/api/parejas/torneos', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ nombres })
   });
   const datos = await res.json();
@@ -266,7 +268,8 @@ test('desempate en vivo: pasa a correspondencia pasadas 24 h', async () => {
   const antiguo = new Date(ahora - 25 * 3600 * 1000).toISOString();
   const base = {
     matchId: 'r1m1', ronda: 1, blanco: 'Ana', negro: 'Luis',
-    creadaEn: antiguo, finalizadaEn: antiguo, desempate: false,
+    creadaEn: antiguo, iniciadaEn: ahora - 25 * 3600 * 1000,
+    finalizadaEn: antiguo, desempate: false,
     estado: 'ganada', resultado: 'blancas'
   };
   const torneo = {
@@ -303,6 +306,11 @@ test('sala en vivo: no caduca, y al pasar a correspondencia recibe plazo', () =>
   const manager = new RoomManager();
   const viva = manager.createRoom('Ana', 'Luis', { ritmo: 'vivo', desempate: true });
 
+  // Los dos han entrado: el reloj del desempate ya corre.
+  viva.players.white.joinedAt = Date.now() - 3600000;
+  viva.players.black.joinedAt = Date.now() - 3600000;
+  viva.iniciarPlazo(Date.now() - 3600000);
+
   viva.plazos.plazoHasta = Date.now() - 60000;
   viva.plazos.graciaHasta = Date.now() - 30000;
 
@@ -319,9 +327,245 @@ test('sala en vivo: no caduca, y al pasar a correspondencia recibe plazo', () =>
   assert.equal(viva.canExtend(ahora), true);
 
   const normal = manager.createRoom('Ana', 'Luis');
+  normal.players.white.joinedAt = Date.now() - 3600000;
+  normal.players.black.joinedAt = Date.now() - 3600000;
+  normal.iniciarPlazo(Date.now() - 3600000);
   normal.plazos.plazoHasta = Date.now() - 60000;
   normal.plazos.graciaHasta = Date.now() - 30000;
   assert.equal(manager.checkDeadlines().length, 1);
+});
+
+test('sala en vivo sin empezar: ni se convierte ni caduca', async () => {
+  const store = createMemoryStore();
+  const manager = crearTorneoManager({
+    store,
+    crearSala: async () => ({ code: 'D1' }),
+    abrirAlta: async () => ({})
+  });
+
+  const ahora = Date.now();
+  const antiguo = new Date(ahora - 72 * 3600 * 1000).toISOString();
+  const torneo = {
+    id: 't_sin_empezar', nombre: 'Prueba', formato: 'ida-vuelta', estado: 'en_curso', ronda: 1,
+    creadoEn: antiguo, finalizadoEn: null, campeon: null, byes: [],
+    jugadores: [
+      { id: 'ana', nombre: 'Ana', eliminado: false },
+      { id: 'luis', nombre: 'Luis', eliminado: false }
+    ],
+    partidas: [{
+      id: 'p1', matchId: 'r1m1', ronda: 1, juego: 1, blanco: 'Ana', negro: 'Luis',
+      creadaEn: antiguo, iniciadaEn: null, finalizadaEn: null, desempate: false,
+      estado: 'pendiente', resultado: null, ganador: null, roomCode: 'A1', ritmo: 'vivo'
+    }]
+  };
+  await store.setAjuste('parejas_torneo_actual', torneo.id);
+  await store.setAjuste('parejas_torneo:' + torneo.id, JSON.stringify(torneo));
+
+  assert.equal((await manager.desempatesVencidos(24, ahora)).length, 0);
+  const actual = await manager.obtenerActual();
+  assert.equal(juego(actual, 'r1m1', 1).ritmo, 'vivo');
+});
+
+test('inasistencia: gana uno sin jugar la vuelta y el cruce se cierra', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis'] });
+
+  const torneo = await manager.obtenerActual();
+  const ida = torneo.partidas.find((p) => p.matchId === 'r1m1');
+  assert.ok(ida);
+
+  const avance = await manager.resolverCruce({
+    matchId: 'r1m1', tipo: 'inasistencia', ganador: 'Ana'
+  });
+  assert.equal(avance.tipo, 'campeon');
+  assert.equal(avance.campeon, 'Ana');
+
+  const despues = await manager.obtenerActual();
+  assert.equal(despues.estado, 'finalizado');
+  const ganada = juego(despues, 'r1m1', 1);
+  assert.equal(ganada.estado, 'ganada');
+  assert.equal(ganada.ganador, 'Ana');
+  assert.equal(ganada.motivo, 'inasistencia');
+  assert.equal(despues.cruces.r1m1.decidido, true);
+});
+
+test('inasistencia: la vuelta pendiente se da por ganada al que se presenta', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis'] });
+  // La ida acabó en tablas y la vuelta sigue pendiente.
+  await finalizar(manager, juego(await manager.obtenerActual(), 'r1m1', 1), null);
+
+  const avance = await manager.resolverCruce({
+    matchId: 'r1m1', tipo: 'inasistencia', ganador: 'Luis'
+  });
+  assert.equal(avance.tipo, 'campeon');
+  assert.equal(avance.campeon, 'Luis');
+
+  const despues = await manager.obtenerActual();
+  const vuelta = juego(despues, 'r1m1', 2);
+  assert.equal(vuelta.estado, 'ganada');
+  assert.equal(vuelta.ganador, 'Luis');
+  assert.equal(vuelta.motivo, 'inasistencia');
+});
+
+test('anular: los dos quedan fuera y no decide el cruce', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis', 'Marta', 'Pablo'] });
+
+  const avance = await manager.resolverCruce({ matchId: 'r1m1', tipo: 'anular' });
+  // El otro cruce de la ronda sigue pendiente: no hay avance aún.
+  assert.equal(avance.tipo, 'resultado');
+
+  const torneo = await manager.obtenerActual();
+  const eliminados = torneo.jugadores.filter((j) => j.eliminado).map((j) => j.nombre);
+  assert.equal(eliminados.length, 2);
+  const ida = juego(torneo, 'r1m1', 1);
+  assert.equal(ida.estado, 'cancelada');
+  assert.equal(ida.motivo, 'anulada');
+  assert.equal(torneo.cruces.r1m1.decidido, false);
+});
+
+test('anular: sin nadie más en el torneo avisa y no deja el torneo vacío', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis'] });
+
+  await assert.rejects(
+    manager.resolverCruce({ matchId: 'r1m1', tipo: 'anular' }),
+    (error) => error.code === 'sin_rival'
+  );
+
+  const torneo = await manager.obtenerActual();
+  assert.equal(torneo.estado, 'en_curso');
+  assert.equal(juego(torneo, 'r1m1', 1).estado, 'pendiente');
+});
+
+test('resolver: un cruce ya decidido no se toca', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis', 'Marta', 'Pablo'] });
+  const torneo = await manager.obtenerActual();
+  const ida = juego(torneo, 'r1m1', 1);
+  await manager.resolverCruce({
+    matchId: 'r1m1', tipo: 'inasistencia', ganador: ida.blanco
+  });
+
+  await assert.rejects(
+    manager.resolverCruce({ matchId: 'r1m1', tipo: 'inasistencia', ganador: ida.negro }),
+    (error) => error.code === 'cruce_cerrado'
+  );
+});
+
+test('reloj: marcarIniciada fija la hora en la que entran los dos', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis'] });
+
+  let torneo = await manager.obtenerActual();
+  assert.equal(torneo.cruces.r1m1.sinEmpezar, true);
+  assert.equal(torneo.cruces.r1m1.parado, true);
+
+  const ahora = Date.now();
+  assert.equal(await manager.marcarIniciada('T0001', ahora), true);
+  assert.equal(await manager.marcarIniciada('T0001', ahora + 5000), false);
+
+  torneo = await manager.obtenerActual();
+  assert.equal(torneo.partidas[0].iniciadaEn, ahora);
+  assert.equal(torneo.cruces.r1m1.sinEmpezar, false);
+  assert.equal(torneo.cruces.r1m1.parado, false);
+});
+
+test('avisos: un cruce sin empezar avisa a las 24 h y luego cada 72 h', async () => {
+  const { manager } = crearManager();
+  await manager.crearTorneo({ nombres: ['Ana', 'Luis'] });
+
+  const torneo = await manager.obtenerActual();
+  const creada = Date.parse(torneo.partidas[0].creadaEn);
+
+  assert.equal((await manager.avisosSinEmpezar({ now: creada + 3600000 })).length, 0);
+  assert.equal((await manager.avisosSinEmpezar({ now: creada + 25 * 3600000 })).length, 1);
+  assert.equal((await manager.avisosSinEmpezar({ now: creada + 48 * 3600000 })).length, 0);
+  assert.equal((await manager.avisosSinEmpezar({ now: creada + 98 * 3600000 })).length, 1);
+});
+
+test('cleanup: las salas del torneo no se tiran por inactividad', () => {
+  const { RoomManager } = require('../server/rooms');
+  const manager = new RoomManager();
+  const normal = manager.createRoom('Ana', 'Luis');
+  const torneo = manager.createRoom('Ana', 'Luis', { torneo: true });
+
+  const dentroDeOchoDias = Date.now() + 8 * 24 * 3600 * 1000;
+  const borradas = manager.cleanup(dentroDeOchoDias);
+
+  assert.equal(borradas.includes(normal.code), true);
+  assert.equal(borradas.includes(torneo.code), false);
+  assert.notEqual(manager.getRoom(torneo.code), null);
+});
+
+test('API: una sala del torneo no se borra y remite a resolver el cruce', async (t) => {
+  const previo = process.env.ADMIN_TOKEN;
+  process.env.ADMIN_TOKEN = 'clave-admin';
+  t.after(() => {
+    if (previo === undefined) delete process.env.ADMIN_TOKEN;
+    else process.env.ADMIN_TOKEN = previo;
+  });
+
+  const { instance, base } = await bootServer();
+  t.after(() => cerrar(instance));
+
+  const { res, datos } = await crearTorneoApi(base, ['Ana', 'Luis'], 'clave-admin');
+  assert.equal(res.status, 201);
+  const code = datos.torneo.partidas[0].roomCode;
+
+  const borrada = await fetch(`${base}/api/partidas/${code}`, {
+    method: 'DELETE',
+    headers: { 'x-admin-token': 'clave-admin' }
+  });
+  assert.equal(borrada.status, 409);
+  const cuerpo = await borrada.json();
+  assert.equal(cuerpo.error, 'sala_de_torneo');
+  assert.match(cuerpo.pista, /cruces\/.*\/resolver/);
+
+  assert.notEqual(instance.rooms.getRoom(code), null);
+});
+
+test('API: resolver un cruce por inasistencia exige token y cierra el torneo', async (t) => {
+  const previo = process.env.ADMIN_TOKEN;
+  process.env.ADMIN_TOKEN = 'clave-admin';
+  t.after(() => {
+    if (previo === undefined) delete process.env.ADMIN_TOKEN;
+    else process.env.ADMIN_TOKEN = previo;
+  });
+
+  const { instance, base } = await bootServer();
+  t.after(() => cerrar(instance));
+
+  const { datos } = await crearTorneoApi(base, ['Ana', 'Luis'], 'clave-admin');
+  const ida = datos.torneo.partidas[0];
+  const url = `${base}/api/parejas/torneos/actual/cruces/${ida.matchId}/resolver`;
+
+  const sinToken = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tipo: 'inasistencia', ganador: ida.blanco })
+  });
+  assert.equal(sinToken.status, 401);
+
+  const resuelto = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'clave-admin' },
+    body: JSON.stringify({ tipo: 'inasistencia', ganador: ida.blanco })
+  });
+  assert.equal(resuelto.status, 200);
+  const cuerpo = await resuelto.json();
+  assert.equal(cuerpo.ok, true);
+  assert.equal(cuerpo.resultado.tipo, 'campeon');
+  assert.equal(cuerpo.resultado.campeon, ida.blanco);
+
+  // Repetir la resolución no puede volver a decidir el cruce.
+  const otraVez = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'clave-admin' },
+    body: JSON.stringify({ tipo: 'inasistencia', ganador: ida.negro })
+  });
+  assert.equal(otraVez.status, 409);
 });
 
 test('rondas: los ganadores se vuelven a emparejar hasta el campeón', async () => {

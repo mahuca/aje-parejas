@@ -84,6 +84,19 @@ function nombreJuego(juego) {
   return juego === 2 ? 'Vuelta' : 'Ida';
 }
 
+function estadoJuego(p) {
+  if (p.estado === 'cancelada') {
+    return p.motivo === 'anulada' ? 'anulado' : 'no jugada';
+  }
+  if (p.estado === 'tablas') return 'tablas';
+  if (p.estado === 'ganada') {
+    const motivo = p.motivo === 'inasistencia' ? ' · inasistencia'
+      : p.motivo === 'time' ? ' · tiempo' : '';
+    return 'ganó ' + (p.ganador || '') + motivo;
+  }
+  return p.iniciadaEn ? 'pendiente' : 'sin empezar';
+}
+
 function tarjetaPartida(grupo, torneo) {
   const cruce = ((torneo && torneo.cruces) || {})[grupo.matchId] || {};
   const primera = grupo.juegos[0];
@@ -93,11 +106,9 @@ function tarjetaPartida(grupo, torneo) {
   const ganador = cruce.decidido ? cruce.ganador : null;
 
   const filas = grupo.juegos.map((p) => {
-    const vivo = p.ritmo === 'vivo'
+    const vivo = p.ritmo === 'vivo' && p.estado === 'pendiente'
       ? ' <span class="badge-vivo">🔴 En vivo</span>' : '';
-    const estado = p.estado === 'pendiente' ? 'pendiente'
-      : p.estado === 'tablas' ? 'tablas'
-        : 'ganó ' + (p.ganador || '');
+    const estado = estadoJuego(p);
     const enlace = p.estado === 'pendiente'
       ? `<a href="${esc(p.enlace)}">jugar →</a>`
       : `<a class="ver" href="${esc(p.enlace)}?ver=1">ver</a>`;
@@ -107,9 +118,20 @@ function tarjetaPartida(grupo, torneo) {
     </div>`;
   }).join('');
 
-  const estadoCruce = ganador
-    ? 'Gana ' + ganador
-    : cruce.fase === 'desempate' ? 'Desempate' : 'En juego';
+  let estadoCruce;
+  if (cruce.motivo === 'inasistencia' && ganador) {
+    estadoCruce = 'Gana ' + ganador + ' por inasistencia';
+  } else if (ganador) {
+    estadoCruce = 'Gana ' + ganador;
+  } else if (grupo.juegos.every((p) => p.estado === 'cancelada')) {
+    estadoCruce = 'Anulado';
+  } else if (cruce.sinEmpezar) {
+    estadoCruce = 'Sin empezar';
+  } else if (cruce.fase === 'desempate') {
+    estadoCruce = 'Desempate';
+  } else {
+    estadoCruce = 'En juego';
+  }
 
   return `
     <article class="partida">
@@ -199,6 +221,99 @@ function aplicar(torneo) {
   pintarCabecera(torneo);
   pintarSorteo(torneo);
   pintarCuadro(torneo);
+  pintarResolucion(torneo);
+}
+
+/*
+ * Cruces parados: nadie ha entrado y el reloj no puede decidirlos. El
+ * administrador elige quién gana por inasistencia o anula el cruce.
+ */
+function pintarResolucion(torneo) {
+  const seccion = $('resolverSeccion');
+  const caja = $('crucesParados');
+  if (!seccion || !caja) return;
+
+  if (!torneo || torneo.estado !== 'en_curso') {
+    seccion.hidden = true;
+    caja.innerHTML = '';
+    return;
+  }
+
+  const grupos = agruparPorMatch(torneo.rondas[torneo.ronda] || []);
+  const parados = grupos.filter((grupo) => {
+    const cruce = (torneo.cruces || {})[grupo.matchId] || {};
+    return cruce.parado && grupo.juegos.some((p) => p.estado === 'pendiente');
+  });
+
+  if (!parados.length) {
+    seccion.hidden = true;
+    caja.innerHTML = '';
+    return;
+  }
+
+  seccion.hidden = false;
+  const token = $('adminToken').value.trim();
+
+  caja.innerHTML = parados.map((grupo) => {
+    const p = grupo.juegos[0];
+    const dias = Math.max(0, Math.floor((Date.now() - Date.parse(p.creadaEn)) / 86400000));
+    const desde = dias ? `desde hace ${dias} día${dias === 1 ? '' : 's'}` : 'desde hoy';
+    return `<div class="cruce-parado">
+      <div>
+        <strong>${esc(p.blanco)} vs ${esc(p.negro)}</strong>
+        <span class="suave">· sin empezar ${desde}</span>
+      </div>
+      <div class="acciones-partida">
+        <button class="secundario" type="button"
+          data-accion="inasistencia" data-match="${esc(grupo.matchId)}"
+          data-ganador="${esc(p.blanco)}">Gana ${esc(p.blanco)}</button>
+        <button class="secundario" type="button"
+          data-accion="inasistencia" data-match="${esc(grupo.matchId)}"
+          data-ganador="${esc(p.negro)}">Gana ${esc(p.negro)}</button>
+        <button class="secundario" type="button"
+          data-accion="anular" data-match="${esc(grupo.matchId)}">Anular cruce</button>
+      </div>
+    </div>`;
+  }).join('') + (token ? ''
+    : '<p class="suave">Pega el token de administración arriba para poder resolver.</p>');
+
+  caja.querySelectorAll('button[data-accion]').forEach((boton) => {
+    boton.addEventListener('click', () => resolverCruce({
+      accion: boton.dataset.accion,
+      match: boton.dataset.match,
+      ganador: boton.dataset.ganador
+    }));
+  });
+}
+
+async function resolverCruce({ accion, match, ganador }) {
+  const pregunta = accion === 'anular'
+    ? '¿Anular el cruce? Los dos jugadores quedarán fuera del torneo.'
+    : '¿Dar la victoria a ' + ganador + ' por inasistencia?';
+  if (!window.confirm(pregunta)) return;
+
+  const token = $('adminToken').value.trim();
+  if (token) localStorage.setItem(CLAVE_TOKEN, token);
+
+  try {
+    const { status, datos } = await api(
+      '/api/parejas/torneos/actual/cruces/' + encodeURIComponent(match) + '/resolver',
+      { method: 'POST', body: JSON.stringify({ tipo: accion, ganador }) }
+    );
+
+    if (status === 401) {
+      aviso('Token de administración incorrecto.', 'error');
+      return;
+    }
+    if (!datos.ok) {
+      aviso(datos.error || 'No se pudo resolver el cruce.', 'error');
+      return;
+    }
+    aviso('Cruce resuelto.', 'ok');
+    await cargarActual();
+  } catch (error) {
+    aviso('Error de conexión al resolver el cruce.', 'error');
+  }
 }
 
 /*
@@ -356,9 +471,12 @@ async function buscarJugador() {
     contenedor.innerHTML = partidas.map((p) => {
       const rival = p.blanco.toLowerCase() === nombre.toLowerCase() ? p.negro : p.blanco;
       const color = p.blanco.toLowerCase() === nombre.toLowerCase() ? 'blancas' : 'negras';
-      let estado = 'Pendiente';
-      if (p.ganador) {
+      let estado = p.iniciadaEn ? 'Pendiente' : 'Sin empezar';
+      if (p.estado === 'cancelada') {
+        estado = p.motivo === 'anulada' ? 'Anulada' : 'No jugada';
+      } else if (p.ganador) {
         estado = p.ganador.toLowerCase() === nombre.toLowerCase() ? 'Ganada' : 'Perdida';
+        if (p.motivo === 'inasistencia') estado += ' (inasistencia)';
       } else if (p.estado === 'tablas') {
         estado = p.juego >= 3 ? 'Tablas · sigue el desempate' : 'Tablas';
       }
@@ -378,6 +496,13 @@ $('todosBtn').addEventListener('click', () => marcarTodos(true));
 $('ningunoBtn').addEventListener('click', () => marcarTodos(false));
 $('buscarNombre').addEventListener('keydown', (evento) => {
   if (evento.key === 'Enter') buscarJugador();
+});
+// El token decide si se pueden resolver cruces: se guarda al escribirlo.
+$('adminToken').addEventListener('change', () => {
+  const token = $('adminToken').value.trim();
+  if (token) localStorage.setItem(CLAVE_TOKEN, token);
+  else localStorage.removeItem(CLAVE_TOKEN);
+  if (torneoActual) pintarResolucion(torneoActual);
 });
 
 cargarJugadores();

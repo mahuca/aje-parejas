@@ -62,7 +62,15 @@ const MESSAGES = {
     '⏳ *Desempate por correspondencia, ${jugador}*\n\nEl desempate de la ' +
     'partida ${code} no se ha jugado en vivo en 24 h. Sigue como ' +
     'correspondencia: 2 días por jugada.\n\nEntra a jugar: ' +
-    '${host}/corespon/${code}'
+    '${host}/corespon/${code}',
+
+  sinEmpezar:
+    '⏳ *Cruce sin empezar*\n\nRonda ${ronda} · ${blanco} vs ${negro} (${etapa}). ' +
+    'Lleva ${horas} sin que nadie entre a la sala.\n\n' +
+    'Resuélvelo en ${host}/parejas: victoria por inasistencia o anular el cruce.',
+
+  resolucion:
+    '✅ *Cruce resuelto*\n\n${texto}\n\nRonda ${ronda} · ${matchId}.'
 };
 
 // ============================ TELEGRAM ============================
@@ -467,6 +475,43 @@ function desempateMsg(room, color, host) {
   };
 }
 
+/*
+ * Aviso al grupo de un cruce que lleva horas sin que nadie entre.
+ */
+function sinEmpezarMsg(aviso, host) {
+  const etapa = aviso.juego >= 3 ? 'desempate'
+    : aviso.juego === 2 ? 'vuelta' : 'ida';
+  return {
+    tipo: 'sinEmpezar',
+    vars: {
+      ronda: aviso.ronda,
+      blanco: aviso.blanco,
+      negro: aviso.negro,
+      etapa,
+      horas: aviso.horas + ' h',
+      host
+    }
+  };
+}
+
+/*
+ * Aviso al grupo cuando el administrador resuelve un cruce a mano.
+ */
+function resolucionMsg(datos, host) {
+  const texto = datos.resolucion === 'anular'
+    ? `Cruce anulado: ${datos.blanco} y ${datos.negro} no se presentaron.`
+    : `Gana ${datos.ganador} por inasistencia (${datos.blanco} vs ${datos.negro}).`;
+  return {
+    tipo: 'resolucion',
+    vars: {
+      texto,
+      ronda: datos.ronda,
+      matchId: datos.matchId,
+      host
+    }
+  };
+}
+
 module.exports = {
   TelegramGateway,
   NotificationGateway: TelegramGateway,
@@ -485,6 +530,8 @@ module.exports = {
   VUELTA: 'vuelta',
   PAREJAS: 'parejas',
   DESEMPATE: 'desempate',
+  SIN_EMPEZAR: 'sinEmpezar',
+  RESOLUCION: 'resolucion',
   invitacionMsg,
   turnoMsg,
   recordatorioMsg,
@@ -493,5 +540,7 @@ module.exports = {
   finMsg,
   vueltaMsg,
   parejasMsg,
-  desempateMsg
+  desempateMsg,
+  sinEmpezarMsg,
+  resolucionMsg
 };

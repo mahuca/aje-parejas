@@ -191,6 +191,9 @@ class Room {
     this.ritmo = 'correspondencia';
     // Sala de desempate creada tras un cruce igualado.
     this.desempate = false;
+    // Sala del torneo de parejas: no se borra por inactividad (el cruce sigue
+    // pendiente hasta que el admin lo resuelva).
+    this.torneo = false;
     // Código de la sala de desempate, para ofrecer el botón desde la partida
     // que acaba de terminar en tablas.
     this.siguienteSala = null;
@@ -203,12 +206,14 @@ class Room {
     // Evita crear dos veces la partida de vuelta de esta misma partida.
     this.vueltaCreada = false;
 
-    // Plazos
+    // Plazos. El reloj no corre hasta que los dos jugadores han entrado:
+    // una sala que nadie abre no puede perder por tiempo.
     this.plazos = {
       plazoMs: PLAZO_DEFAULT_MS,
       graciaMs: GRACIA_DEFAULT_MS,
-      plazoHasta: now + PLAZO_DEFAULT_MS,
-      graciaHasta: now + PLAZO_DEFAULT_MS + GRACIA_DEFAULT_MS,
+      iniciadoEn: null,
+      plazoHasta: null,
+      graciaHasta: null,
       prorrogas: [],
       creadoEn: now,
       ultimaJugadaEn: now,
@@ -246,11 +251,48 @@ class Room {
   // ---------- plazos ----------
 
   plazoInfo(now = Date.now()) {
+    if (!this.iniciada()) {
+      return {
+        msPlazo: 0,
+        msGracia: 0,
+        fecha: null,
+        fechaGracia: null,
+        corto: 'sin empezar',
+        texto: 'sin empezar (el plazo empieza cuando entran los dos)',
+        descripcion: 'sin empezar (el plazo empieza cuando entran los dos)'
+      };
+    }
     return formatPlazo(this.plazos.plazoHasta, this.plazos.graciaHasta, now);
+  }
+
+  // ¿Han entrado los dos y corre ya el plazo?
+  iniciada() {
+    return Number.isFinite(this.plazos.iniciadoEn);
+  }
+
+  /*
+   * Arranca el reloj de la partida. Solo se llama cuando los dos jugadores
+   * han ocupado su asiento; antes de eso no hay plazo que agotar.
+   */
+  iniciarPlazo(now = Date.now()) {
+    if (!this.iniciada()) this.plazos.iniciadoEn = now;
+    this.reiniciarPlazo(now);
+    return this;
+  }
+
+  // Jugadores que aún no han entrado (para mostrarlo en la interfaz).
+  jugadoresQueFaltan() {
+    return ['white', 'black']
+      .filter((color) => this.players[color]
+        && this.players[color].name
+        && !this.players[color].joinedAt)
+      .map((color) => this.players[color].name);
   }
 
   canExtend(now = Date.now()) {
     if (this.status.over) return false;
+    // Sin empezar no hay plazo que ampliar.
+    if (!this.iniciada()) return false;
     // En vivo no hay plazo que ampliar.
     if (this.ritmo === 'vivo') return false;
     if (this.plazos.prorrogas.length >= MAX_PRORROGAS) return false;
@@ -264,16 +306,19 @@ class Room {
    */
   pasarACorrespondencia(now = Date.now()) {
     this.ritmo = 'correspondencia';
-    this.reiniciarPlazo(now);
+    if (this.iniciada()) this.reiniciarPlazo(now);
     return this;
   }
 
   reiniciarPlazo(now = Date.now()) {
+    // Sin empezar no se pone el reloj: se hará al entrar los dos.
+    if (!this.iniciada()) return this;
     this.plazos.plazoHasta = now + this.plazos.plazoMs;
     this.plazos.graciaHasta = this.plazos.plazoHasta + this.plazos.graciaMs;
     this.plazos.ultimaJugadaEn = now;
     this.plazos.recordado = false;
     this.plazos.avisadoCaducidad = false;
+    return this;
   }
 
   extenderPlazo(color, now = Date.now()) {
@@ -296,7 +341,7 @@ class Room {
   }
 
   caducado(now = Date.now()) {
-    return now >= this.plazos.graciaHasta;
+    return this.iniciada() && now >= this.plazos.graciaHasta;
   }
 
   // ---------- jugadas ----------
@@ -330,8 +375,18 @@ class Room {
     return this.status;
   }
 
+  /*
+   * El jugador al que le toca mover se queda sin tiempo. Solo se puede
+   * cobrar el tiempo a quien está dentro: al que nunca entró no se le gana
+   * así. Devuelve null si no procede.
+   */
   perderPorTiempo() {
+    if (!this.iniciada() || this.status.over) return null;
+
     const loser = this.turnColor();
+    const asiento = this.players[loser];
+    if (!asiento || !asiento.joinedAt) return null;
+
     const winner = loser === 'white' ? 'black' : 'white';
     this.status = { over: true, reason: 'time', winner, inCheck: this.status.inCheck };
     return this.status;
@@ -412,6 +467,8 @@ class Room {
     this.plazos = {
       plazoMs: PLAZO_DEFAULT_MS,
       graciaMs: GRACIA_DEFAULT_MS,
+      // Los dos siguen dentro: la revancha arranca con el reloj en marcha.
+      iniciadoEn: now,
       plazoHasta: now + PLAZO_DEFAULT_MS,
       graciaHasta: now + PLAZO_DEFAULT_MS + GRACIA_DEFAULT_MS,
       prorrogas: [],
@@ -473,6 +530,7 @@ class Room {
       parentCode: this.parentCode,
       ritmo: this.ritmo,
       desempate: this.desempate,
+      torneo: this.torneo,
       siguienteSala: this.siguienteSala,
       rematchVotes: { ...this.rematchVotes },
       drawOffer: this.drawOffer,
@@ -523,14 +581,32 @@ class Room {
       room.plazos = {
         plazoMs: num(saved.plazoMs, PLAZO_DEFAULT_MS),
         graciaMs: num(saved.graciaMs, GRACIA_DEFAULT_MS),
-        plazoHasta: num(saved.plazoHasta, room.plazos.plazoHasta),
-        graciaHasta: num(saved.graciaHasta, room.plazos.graciaHasta),
+        iniciadoEn: num(saved.iniciadoEn, null),
+        plazoHasta: num(saved.plazoHasta, null),
+        graciaHasta: num(saved.graciaHasta, null),
         prorrogas: Array.isArray(saved.prorrogas) ? saved.prorrogas : [],
         creadoEn: num(saved.creadoEn, room.plazos.creadoEn),
         ultimaJugadaEn: num(saved.ultimaJugadaEn, room.plazos.ultimaJugadaEn),
         recordado: !!saved.recordado,
         avisadoCaducidad: !!saved.avisadoCaducidad
       };
+    }
+
+    // Salas guardadas antes de este cambio: si los dos habían entrado, el
+    // reloj ya corría; si no, se quedan sin empezar (no pueden caducar).
+    if (!Number.isFinite(room.plazos.iniciadoEn)) {
+      if (room.players.white.joinedAt && room.players.black.joinedAt) {
+        room.plazos.iniciadoEn = Math.min(room.players.white.joinedAt, room.players.black.joinedAt);
+        if (!Number.isFinite(room.plazos.plazoHasta)) {
+          room.plazos.plazoHasta = room.plazos.iniciadoEn + room.plazos.plazoMs;
+        }
+        if (!Number.isFinite(room.plazos.graciaHasta)) {
+          room.plazos.graciaHasta = room.plazos.plazoHasta + room.plazos.graciaMs;
+        }
+      } else {
+        room.plazos.plazoHasta = null;
+        room.plazos.graciaHasta = null;
+      }
     }
 
     if (data.timing) {
@@ -548,6 +624,7 @@ class Room {
     room.parentCode = typeof data.parentCode === 'string' ? data.parentCode : null;
     room.ritmo = data.ritmo === 'vivo' ? 'vivo' : 'correspondencia';
     room.desempate = !!data.desempate;
+    room.torneo = !!data.torneo;
     room.siguienteSala = typeof data.siguienteSala === 'string' && data.siguienteSala
       ? data.siguienteSala : null;
     room.resultadoGuardado = !!data.resultadoGuardado;
@@ -587,6 +664,11 @@ class Room {
       ritmo: this.ritmo,
       enVivo: this.ritmo === 'vivo',
       desempate: this.desempate,
+      torneo: this.torneo,
+      // El plazo no corre hasta que entran los dos.
+      iniciada: this.iniciada(),
+      esperaA: this.iniciada() ? [] : this.jugadoresQueFaltan(),
+      sinEmpezarDesde: this.iniciada() ? null : this.plazos.creadoEn,
       siguienteSala: this.siguienteSala,
       plazo: {
         plazoHasta: this.plazos.plazoHasta,
@@ -653,6 +735,7 @@ class RoomManager {
     const room = new Room(code, whiteName, blackName);
     if (options.ritmo === 'vivo') room.ritmo = 'vivo';
     room.desempate = !!options.desempate;
+    room.torneo = !!options.torneo;
     room.parentCode = options.parentCode || null;
     this.rooms.set(code, room);
     return room;
@@ -728,8 +811,9 @@ class RoomManager {
       if (room.status.over) continue;
       // Las partidas en vivo no caducan: se juegan del tirón.
       if (room.ritmo === 'vivo') continue;
+      // Sin empezar no hay plazo: una sala que nadie abrió no se pierde.
       if (!room.caducado(now)) continue;
-      room.perderPorTiempo();
+      if (!room.perderPorTiempo()) continue;
       perdidas.push(room);
     }
     return perdidas;
@@ -743,6 +827,8 @@ class RoomManager {
     for (const room of this.rooms.values()) {
       if (room.status.over) continue;
       if (room.ritmo === 'vivo') continue;
+      // Sin empezar no se recuerda nada: no hay plazo corriendo.
+      if (!room.iniciada()) continue;
       if (room.plazos.recordado) continue;
       const restante = room.plazos.plazoHasta - now;
       if (restante <= RECORDATORIO_UMBRAL_MS) {
@@ -756,6 +842,9 @@ class RoomManager {
   cleanup(now = Date.now()) {
     const toRemove = [];
     for (const room of this.rooms.values()) {
+      // Las salas del torneo no se tiran aunque nadie entre: el cruce sigue
+      // pendiente hasta que el admin lo resuelva.
+      if (room.torneo) continue;
       const sinJugadas = room.history.length === 0;
       const vieja = now - room.plazos.creadoEn > EMPTY_ROOM_TTL_MS;
       if (sinJugadas && vieja) toRemove.push(room.code);

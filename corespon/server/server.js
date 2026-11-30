@@ -27,8 +27,9 @@ const { createStore } = require('./db');
 const { computeClassification, RATING_INICIAL } = require('./classification');
 const {
   TelegramGateway, INVITACION, TURNO, RECORDATORIO, PRORROGA, TIEMPO, FIN, VUELTA,
-  PAREJAS, DESEMPATE, invitacionMsg, turnoMsg, recordatorioMsg, prorrogaMsg, tiempoMsg, finMsg,
-  vueltaMsg, parejasMsg, desempateMsg
+  PAREJAS, DESEMPATE, SIN_EMPEZAR, RESOLUCION,
+  invitacionMsg, turnoMsg, recordatorioMsg, prorrogaMsg, tiempoMsg, finMsg,
+  vueltaMsg, parejasMsg, desempateMsg, sinEmpezarMsg, resolucionMsg
 } = require('./telegram');
 const { crearTorneoManager } = require('./torneo');
 
@@ -198,6 +199,16 @@ function createServer(options = {}) {
       const code = normalizeCode(req.params.code);
       if (!code) {
         return res.status(400).json({ ok: false, error: 'Código inválido' });
+      }
+
+      // Una sala del torneo no se borra: dejaría el cruce colgado para
+      // siempre. Se resuelve desde el cuadro (inasistencia o anular).
+      if (await torneo.esSalaDeTorneo(code)) {
+        return res.status(409).json({
+          ok: false,
+          error: 'sala_de_torneo',
+          pista: 'Resuelve el cruce en POST /api/parejas/torneos/actual/cruces/<matchId>/resolver'
+        });
       }
 
       const room = rooms.removeRoom(code);
@@ -385,14 +396,11 @@ function createServer(options = {}) {
       tokenMap.set(player.token, room.code);
 
       // La partida empieza cuando los dos han entrado: el plazo corre desde
-      // ese momento, no desde que se creó la sala.
+      // ese momento, no desde que se creó la sala. Antes no hay reloj.
       if (!room.status.over && primeraVez
           && room.players.white.joinedAt && room.players.black.joinedAt) {
-        const ahora = Date.now();
-        room.plazos.plazoHasta = ahora + room.plazos.plazoMs;
-        room.plazos.graciaHasta = room.plazos.plazoHasta + room.plazos.graciaMs;
-        room.plazos.recordado = false;
-        room.plazos.avisadoCaducidad = false;
+        room.iniciarPlazo(Date.now());
+        await torneo.marcarIniciada(room.code).catch(() => {});
       }
 
       // Avisar al jugador al que le toca mover solo la primera vez que el
@@ -731,6 +739,18 @@ function createServer(options = {}) {
       if (!quiet) console.error('[corespon] Error pasando desempates a correspondencia:', error.message);
     }
 
+    // Cruces del torneo que siguen sin empezar: un aviso al grupo a las 24 h
+    // y luego cada 72 h, para que el administrador los resuelva.
+    try {
+      const avisos = await torneo.avisosSinEmpezar();
+      const host = baseUrl();
+      for (const aviso of avisos) {
+        gateway.enqueue(aviso.roomCode, SIN_EMPEZAR, null, sinEmpezarMsg(aviso, host), host);
+      }
+    } catch (error) {
+      if (!quiet) console.error('[corespon] Error avisando de cruces sin empezar:', error.message);
+    }
+
     const perdidas = rooms.checkDeadlines(now);
     for (const room of perdidas) {
       await persistRoom(room);
@@ -947,6 +967,48 @@ function createServer(options = {}) {
       res.json({ ok: true, torneo: encontrado });
     } catch (error) {
       res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
+  /*
+   * Resolver a mano un cruce que se ha quedado parado. El reloj no puede
+   * decidir una partida que nadie jugó: lo hace el administrador.
+   *   { tipo: 'inasistencia', ganador: 'Ana' }  → gana Ana
+   *   { tipo: 'anular' }                        → los dos quedan fuera
+   */
+  app.post('/api/parejas/torneos/actual/cruces/:matchId/resolver', async (req, res) => {
+    if (!esAdmin(req)) {
+      return res.status(401).json({ ok: false, error: 'No autorizado' });
+    }
+
+    const body = req.body || {};
+    const tipo = body.tipo === 'anular' ? 'anular'
+      : body.tipo === 'inasistencia' ? 'inasistencia' : null;
+    if (!tipo) {
+      return res.status(400).json({
+        ok: false, error: 'tipo debe ser "inasistencia" o "anular"'
+      });
+    }
+
+    try {
+      const resultado = await torneo.resolverCruce({
+        matchId: String(req.params.matchId || ''),
+        tipo,
+        ganador: body.ganador
+      });
+
+      const host = baseUrl();
+      gateway.enqueue(resultado.roomCode, RESOLUCION, null,
+        resolucionMsg({ ...resultado, ganador: body.ganador }, host), host);
+
+      res.json({ ok: true, resultado });
+    } catch (error) {
+      const codigo = error.code || 'error';
+      const status = codigo === 'sin_torneo' || codigo === 'cruce_no_encontrado' ? 404
+        : codigo === 'cruce_cerrado' || codigo === 'cruce_empezado'
+          || codigo === 'sin_rival' || codigo === 'torneo_cerrado' ? 409
+          : 400;
+      res.status(status).json({ ok: false, error: error.message, codigo });
     }
   });
 
@@ -1758,7 +1820,9 @@ function createServer(options = {}) {
    * jugadores por Telegram. La usa el manager del torneo.
    */
   async function crearSalaTorneo({ blanco, negro, ronda, juego, ritmo, desempate, parentCode }) {
-    const room = rooms.createRoom(blanco, negro, { ritmo, desempate, parentCode });
+    const room = rooms.createRoom(blanco, negro, {
+      ritmo, desempate, parentCode, torneo: true
+    });
     await persistRoom(room);
 
     // La ida, la vuelta y el desempate se anuncian con su nombre.
@@ -1816,6 +1880,13 @@ function createServer(options = {}) {
     try {
       const abiertas = await store.getPartidasAbiertas();
       const restored = rooms.hydrateAll(abiertas);
+
+      // Las salas que aparecen en el torneo no se borran por inactividad,
+      // aunque el snapshot sea anterior a la marca `torneo`.
+      for (const room of restored) {
+        if (await torneo.esSalaDeTorneo(room.code)) room.torneo = true;
+      }
+
       const skipped = abiertas.length - restored.length;
       if (restored.length) log('Partidas restauradas:', restored.length);
       if (skipped > 0) log('Partidas sin snapshot, no restauradas:', skipped);

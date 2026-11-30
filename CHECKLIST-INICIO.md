@@ -52,8 +52,16 @@ Cuadro: `/parejas` · Lobby: `/corespon`
 - [ ] Cada cruce son **dos partidas**: al terminar la ida se crea sola la **vuelta en otra sala**, con los **colores cambiados**. El cuadro muestra `Ida` y `Vuelta` con el marcador (**victoria 1 · tablas 0,5**).
 - [ ] Pasa quien más puntos tiene. Con **1–1** (una victoria cada uno o dos tablas) se crea el **desempate**, que nace **🔴 En vivo** sin que nadie tenga que aceptar: sin plazo, sin prórroga y sin avisos de turno por Telegram.
 - [ ] Las tablas en el desempate crean otra partida en vivo.
-- [ ] Si el desempate no tiene ganador en **24 h**, pasa solo a correspondencia con 2 días y llega un aviso por Telegram.
+- [ ] Si el desempate no tiene ganador en **24 h desde que los dos entraron**, pasa solo a correspondencia con 2 días y llega un aviso por Telegram. Un desempate que nadie abrió no se convierte ni caduca.
 - [ ] Espectadores: cualquier persona con el enlace puede mirar con `?ver=1` (no puede mover).
+
+## Cruces que no empiezan
+
+- [ ] Una sala que nadie abrió **no tiene plazo**: no caduca y **no se puede ganar por tiempo**. En el cuadro sale **⏳ Sin empezar** y en la sala aparece **«Sin empezar · falta <nombre>»** en vez de la cuenta atrás.
+- [ ] A las **24 h** de crearse el cruce llega un aviso al grupo; se repite cada **72 h**. No hay resultado automático.
+- [ ] Resolver a mano en `/parejas` → **Cruces parados**: pega el `ADMIN_TOKEN` arriba y elige **Gana <jugador>** (inasistencia) o **Anular cruce**.
+- [ ] Por API: `POST /api/parejas/torneos/actual/cruces/<matchId>/resolver` con `{ "tipo": "inasistencia", "ganador": "Ana" }` o `{ "tipo": "anular" }`.
+- [ ] `inasistencia`: la partida pendiente se da por ganada al que se presentó (motivo `inasistencia`) y el cruce avanza. `anular`: las pendientes quedan `cancelada` y los dos salen del torneo; si no queda nadie, responde `sin_rival` (usa inasistencia).
 
 ## Comprobaciones rápidas
 
@@ -64,7 +72,7 @@ Cuadro: `/parejas` · Lobby: `/corespon`
 
 ## Si algo se atasca
 
-- **Sala atascada o de prueba**: `DELETE /api/partidas/<CÓDIGO>` con `x-admin-token` (no genera resultado ni afecta a la clasificación).
+- **Sala atascada o de prueba**: `DELETE /api/partidas/<CÓDIGO>` con `x-admin-token` (no genera resultado ni afecta a la clasificación). Si la sala es de un cruce del torneo responde **409 `sala_de_torneo`**: el cruce se resuelve desde el cuadro (inasistencia o anular), no se borra.
 - **Cambiar o borrar la clave** de un jugador: `PATCH /api/tournament/players/<id>` con `{ "pin": "1234" }` o `{ "pin": null }`.
 - **Dar de baja** sin borrar historial: `PATCH /api/tournament/players/<id>` con `{ "activa": false }`.
 - **Reenviar enlaces**: `GET /api/parejas/jugador/<Nombre>`.

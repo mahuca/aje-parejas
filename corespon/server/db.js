@@ -64,6 +64,10 @@ const SCHEMA = [
   // 'correspondencia' | 'vivo'. Las salas viejas se quedan en correspondencia.
   `ALTER TABLE corespon_partidas ADD COLUMN IF NOT EXISTS ritmo TEXT NOT NULL DEFAULT 'correspondencia'`,
 
+  // El reloj no corre hasta que entran los dos: una sala sin empezar no tiene
+  // plazo. La columna deja de ser obligatoria (NULL = sin empezar).
+  `ALTER TABLE corespon_partidas ALTER COLUMN plazo_hasta DROP NOT NULL`,
+
   // Ajustes sueltos del torneo (por ejemplo, hasta cuándo está abierta el alta
   // de claves personales). Se guardan como texto para no crear una columna por
   // cada ajuste futuro.
@@ -86,7 +90,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS corespon_notificaciones (
      id BIGSERIAL PRIMARY KEY,
      room_code TEXT,
-     tipo TEXT NOT NULL,           -- 'invitacion' | 'turno' | 'recordatorio' | 'prorroga' | 'tiempo' | 'fin'
+     tipo TEXT NOT NULL,           -- 'invitacion' | 'turno' | 'recordatorio' | 'prorroga' | 'tiempo' | 'fin' | 'sinEmpezar' | 'resolucion'
      destinatario TEXT,
      jugador TEXT,
      texto TEXT,

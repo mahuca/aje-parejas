@@ -651,8 +651,18 @@
     }
   }
 
+  function textoSinEmpezar() {
+    const falta = (room && room.esperaA) || [];
+    if (!falta.length) return 'Sin empezar';
+    return 'Sin empezar · falta ' + falta.join(' y ');
+  }
+
   function renderPlazoText() {
     if (!room || !room.plazo) return;
+    if (room.iniciada === false) {
+      el.plazoText.textContent = textoSinEmpezar();
+      return;
+    }
     const plazo = formatPlazo(room.plazo.plazoHasta, room.plazo.graciaHasta);
     const esTuTurno = !isSpectator && room.state.turn === myColor;
     const texto = esTuTurno ? plazo.textoConGracia : plazo.texto;
@@ -865,6 +875,12 @@
     if (!rows.length) return;
 
     for (const row of rows) {
+      if (room.iniciada === false) {
+        row.node.textContent = textoSinEmpezar();
+        row.node.classList.toggle('ticking', false);
+        row.node.classList.toggle('is-you', !isSpectator && row.color === myColor);
+        continue;
+      }
       const plazo = formatPlazo(room.plazo.plazoHasta, room.plazo.graciaHasta);
       row.node.textContent = plazo.texto;
       row.node.classList.toggle(
@@ -2081,6 +2097,12 @@
           vivoBadge.title = 'Partida en vivo: sin plazo';
           vivoBadge.textContent = '🔴 En vivo';
           plazo.appendChild(vivoBadge);
+        } else if (!p.plazoHasta) {
+          const esperando = document.createElement('span');
+          esperando.className = 'plazo-badge';
+          esperando.title = 'El plazo empieza cuando entran los dos';
+          esperando.textContent = '⏳ Sin empezar';
+          plazo.appendChild(esperando);
         } else {
           const plazoBadge = document.createElement('span');
           plazoBadge.className = 'plazo-badge';

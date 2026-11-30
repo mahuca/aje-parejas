@@ -192,9 +192,20 @@ test('jugador: la sala arranca con dos jugadores y blancas al turno', () => {
   assert.equal(room.turnColor(), 'white');
 });
 
-test('jugador: plazos iniciales = 2 días + 1 h', () => {
+test('jugador: el reloj no arranca hasta que entran los dos', () => {
   const room = new Room('ABC234', 'Manuel', 'Fernan');
-  assert.equal(room.plazos.plazoHasta - room.plazos.creadoEn, 2 * 24 * 60 * 60 * 1000);
+  assert.equal(room.iniciada(), false);
+  assert.equal(room.plazos.plazoHasta, null);
+  assert.deepEqual(room.jugadoresQueFaltan(), ['Manuel', 'Fernan']);
+
+  const ahora = room.plazos.creadoEn + 1000;
+  room.players.white.joinedAt = ahora;
+  room.players.black.joinedAt = ahora;
+  room.iniciarPlazo(ahora);
+
+  assert.equal(room.iniciada(), true);
+  assert.equal(room.plazos.iniciadoEn, ahora);
+  assert.equal(room.plazos.plazoHasta - ahora, 2 * 24 * 60 * 60 * 1000);
   assert.equal(room.plazos.graciaHasta - room.plazos.plazoHasta, 60 * 60 * 1000);
 });
 
@@ -207,7 +218,7 @@ test('jugador: el turno pasa tras una jugada', () => {
 test('jugador: la prórroga suma un día', () => {
   const room = new Room('ABC234', 'Alvaro', 'Alejandro');
   const ahora = Date.now();
-  room.reiniciarPlazo(ahora);
+  room.iniciarPlazo(ahora);
   assert.equal(room.extenderPlazo('white', ahora).ok, true);
   assert.equal(room.plazos.prorrogas.length, 1);
   assert.equal(room.plazoInfo(ahora).msPlazo, 3 * 24 * 60 * 60 * 1000);
@@ -216,15 +227,47 @@ test('jugador: la prórroga suma un día', () => {
 test('jugador: máximo 3 prórrogas y solo antes de caducar', () => {
   const room = new Room('ABC234', 'Alberto', 'Manuel');
   const ahora = Date.now();
-  room.reiniciarPlazo(ahora);
+  room.iniciarPlazo(ahora);
   for (let i = 0; i < 3; i++) assert.equal(room.extenderPlazo('white', ahora).ok, true);
   assert.equal(room.plazos.prorrogas.length, 3);
   assert.equal(room.canExtend(ahora), false);
 });
 
+test('jugador: sin empezar no hay prórroga posible', () => {
+  const room = new Room('ABC234', 'Alberto', 'Manuel');
+  assert.equal(room.canExtend(), false);
+  assert.equal(room.extenderPlazo('white').ok, false);
+  assert.equal(room.plazoInfo().corto, 'sin empezar');
+});
+
+test('jugador: una sala que nadie abrió no pierde por tiempo', () => {
+  const manager = new RoomManager();
+  const room = manager.createRoom('Manuel', 'Fernan');
+  room.plazos.graciaHasta = Date.now() - 1;
+  room.plazos.plazoHasta = Date.now() - 2 * 60 * 60 * 1000;
+
+  assert.equal(manager.checkDeadlines(Date.now()).length, 0);
+  assert.equal(room.status.over, false);
+});
+
+test('jugador: al ausente no se le gana por tiempo', () => {
+  const manager = new RoomManager();
+  const room = manager.createRoom('Manuel', 'Fernan');
+  // Solo ha entrado Fernan (negras), pero le toca mover a Manuel (blancas).
+  room.players.black.joinedAt = Date.now();
+  room.iniciarPlazo(Date.now());
+  room.plazos.graciaHasta = Date.now() - 1;
+
+  assert.equal(manager.checkDeadlines(Date.now()).length, 0);
+  assert.equal(room.status.over, false);
+});
+
 test('jugador: perder por tiempo marca ganador al rival', () => {
   const manager = new RoomManager();
   const room = manager.createRoom('Manuel', 'Fernan');
+  room.players.white.joinedAt = Date.now() - 1000;
+  room.players.black.joinedAt = Date.now() - 1000;
+  room.iniciarPlazo(Date.now() - 1000);
   room.plazos.graciaHasta = Date.now() - 1;
   const perdidas = manager.checkDeadlines(Date.now());
   assert.equal(perdidas.length, 1);

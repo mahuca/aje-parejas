@@ -128,6 +128,19 @@ function resultadoCruce(juegos, idaVuelta = true) {
     puntos[ida.negro] = puntos[ida.negro] || 0;
   }
 
+  // Incomparecencia resuelta a mano: decide el cruce aunque falte la vuelta.
+  const inasistencia = orden.find((p) => p.motivo === 'inasistencia'
+    && p.estado === 'ganada' && p.ganador);
+  if (inasistencia) {
+    return {
+      decidido: true,
+      ganador: inasistencia.ganador,
+      puntos,
+      fase: 'inasistencia',
+      motivo: 'inasistencia'
+    };
+  }
+
   // Formato antiguo: la primera partida con ganador cierra el cruce.
   if (!idaVuelta) {
     const ganada = orden.filter((p) => p.estado === 'ganada' && p.ganador).pop();
@@ -185,6 +198,8 @@ function publico(torneo) {
     roomCode: p.roomCode,
     enlace: '/corespon/' + p.roomCode,
     creadaEn: p.creadaEn,
+    iniciadaEn: p.iniciadaEn || null,
+    motivo: p.motivo || null,
     finalizadaEn: p.finalizadaEn || null
   }));
 
@@ -202,7 +217,17 @@ function publico(torneo) {
   }
   const cruces = {};
   for (const [matchId, juegos] of porCruce) {
-    cruces[matchId] = resultadoCruce(juegos, idaVuelta);
+    const resuelto = resultadoCruce(juegos, idaVuelta);
+    cruces[matchId] = {
+      ...resuelto,
+      // Nadie ha abierto todavía la sala: el reloj no corre.
+      sinEmpezar: juegos.every((p) => p.estado === 'pendiente')
+        && !juegos.some((p) => Number.isFinite(p.iniciadaEn)),
+      // Hay alguna partida pendiente que nadie ha abierto (p. ej. la vuelta):
+      // tampoco puede decidirse por tiempo y hay que resolverla a mano.
+      parado: juegos.some((p) => p.estado === 'pendiente'
+        && !Number.isFinite(p.iniciadaEn))
+    };
   }
 
   return {
@@ -322,11 +347,31 @@ function crearTorneoManager(options = {}) {
       estado: 'pendiente',
       resultado: null,
       ganador: null,
+      motivo: null,
       creadaEn: new Date().toISOString(),
+      iniciadaEn: null,
+      avisoIncomparecenciaEn: null,
       finalizadaEn: null
     };
     torneo.partidas.push(partida);
     return partida;
+  }
+
+  /*
+   * Marca que la sala ya ha empezado (los dos jugadores han entrado). Es lo
+   * que arranca el reloj del torneo y lo que impide que un cruce sin abrir
+   * caduque por tiempo.
+   */
+  async function marcarIniciada(roomCode, now = Date.now()) {
+    return conBloqueo(async () => {
+      await cargar();
+      if (!actual) return false;
+      const partida = actual.partidas.find((p) => p.roomCode === roomCode);
+      if (!partida || Number.isFinite(partida.iniciadaEn)) return false;
+      partida.iniciadaEn = now;
+      await guardar(actual);
+      return true;
+    });
   }
 
   /*
@@ -454,6 +499,58 @@ function crearTorneoManager(options = {}) {
   }
 
   /*
+   * Cierra la ronda si todos sus cruces están decididos (o anulados) y
+   * prepara la siguiente. Devuelve null si aún falta algún cruce.
+   */
+  async function avanzarRonda(torneo, ronda) {
+    const deLaRonda = torneo.partidas.filter((p) => p.ronda === ronda);
+    const matches = new Map();
+    for (const p of deLaRonda) {
+      if (!matches.has(p.matchId)) matches.set(p.matchId, []);
+      matches.get(p.matchId).push(p);
+    }
+
+    const clasificados = [];
+    for (const [, juegos] of matches) {
+      // Cruce anulado a mano (no se presentó ninguno): no deja ganador y no
+      // bloquea el avance de la ronda.
+      if (juegos.every((p) => p.estado === 'cancelada' && p.motivo === 'anulada')) continue;
+      const resuelto = resultadoCruce(juegos);
+      if (!resuelto.decidido) return null;
+      clasificados.push(resuelto.ganador);
+    }
+
+    // Los byes de esta ronda también pasan.
+    for (const bye of torneo.byes.filter((b) => b.ronda === ronda)) {
+      if (!clasificados.some((n) => mismoNombre(n, bye.nombre))) {
+        clasificados.push(bye.nombre);
+      }
+    }
+
+    // Ronda cerrada: se eliminan los no clasificados.
+    for (const jugador of torneo.jugadores) {
+      if (!clasificados.some((n) => mismoNombre(n, jugador.nombre))) {
+        jugador.eliminado = true;
+      }
+    }
+
+    if (clasificados.length <= 1) {
+      torneo.estado = 'finalizado';
+      torneo.campeon = clasificados[0] || null;
+      torneo.finalizadoEn = new Date().toISOString();
+      return { tipo: 'campeon', campeon: torneo.campeon, torneo: publico(torneo) };
+    }
+
+    const nuevas = await iniciarRonda(torneo, clasificados, ronda + 1);
+    return {
+      tipo: 'nueva-ronda',
+      ronda: torneo.ronda,
+      partidas: nuevas.length,
+      torneo: publico(torneo)
+    };
+  }
+
+  /*
    * Registra el final de una sala. Devuelve { gestionada: true } cuando la
    * sala pertenece al torneo (para que el servidor no cree la vuelta
    * automática del modo 1v1).
@@ -478,6 +575,7 @@ function crearTorneoManager(options = {}) {
 
       partida.finalizadaEn = new Date().toISOString();
       partida.resultado = resultado;
+      partida.motivo = room.status.reason || null;
       if (resultado === 'tablas') {
         partida.estado = 'tablas';
       } else {
@@ -534,60 +632,150 @@ function crearTorneoManager(options = {}) {
       }
 
       // 3. ¿Ha terminado la ronda entera?
-      const deLaRonda = torneo.partidas.filter((p) => p.ronda === partida.ronda);
-      const matches = new Map();
-      for (const p of deLaRonda) {
-        if (!matches.has(p.matchId)) matches.set(p.matchId, []);
-        matches.get(p.matchId).push(p);
-      }
-
-      let rondaCompleta = true;
-      const clasificados = [];
-      for (const [, juegos] of matches) {
-        const resuelto = resultadoCruce(juegos);
-        if (!resuelto.decidido) {
-          rondaCompleta = false;
-          break;
-        }
-        clasificados.push(resuelto.ganador);
-      }
-
-      // Los byes de esta ronda también pasan.
-      for (const bye of torneo.byes.filter((b) => b.ronda === partida.ronda)) {
-        if (!clasificados.some((n) => mismoNombre(n, bye.nombre))) {
-          clasificados.push(bye.nombre);
-        }
-      }
-
-      if (!rondaCompleta) {
-        await guardar(torneo);
+      const avance = await avanzarRonda(torneo, partida.ronda);
+      await guardar(torneo);
+      if (!avance) {
         return { gestionada: true, tipo: 'resultado', torneo: publico(torneo) };
       }
+      return { gestionada: true, ...avance };
+    });
+  }
 
-      // Ronda cerrada: se eliminan los no clasificados y se sortea la siguiente.
-      for (const jugador of torneo.jugadores) {
-        if (!clasificados.some((n) => mismoNombre(n, jugador.nombre))) {
-          jugador.eliminado = true;
+  /*
+   * Resuelve a mano un cruce que se ha quedado parado:
+   *  - inasistencia: gana uno porque el otro no se ha presentado;
+   *  - anular: no se presenta ninguno y ambos quedan fuera.
+   * Solo lo usa el administrador desde el cuadro o por API.
+   */
+  async function resolverCruce({ matchId, tipo, ganador } = {}) {
+    return conBloqueo(async () => {
+      await cargar();
+      if (!actual) throw errorResolucion('sin_torneo', 'No hay ningún torneo');
+      if (actual.estado !== 'en_curso') {
+        throw errorResolucion('torneo_cerrado', 'El torneo no está en curso');
+      }
+
+      const juegos = actual.partidas.filter(
+        (p) => p.ronda === actual.ronda && p.matchId === matchId);
+      if (!juegos.length) {
+        throw errorResolucion('cruce_no_encontrado', 'Ese cruce no existe en la ronda actual');
+      }
+
+      const pendientes = juegos.filter((p) => p.estado === 'pendiente');
+      if (!pendientes.length) {
+        throw errorResolucion('cruce_cerrado', 'El cruce ya está resuelto');
+      }
+
+      const ida = juegos.find((p) => (p.juego || 1) === 1) || juegos[0];
+      const nombres = [ida.blanco, ida.negro];
+      const ahora = new Date().toISOString();
+
+      if (tipo === 'inasistencia') {
+        const elegido = nombres.find((n) => mismoNombre(n, ganador));
+        if (!elegido) {
+          throw errorResolucion('ganador_invalido', 'Indica cuál de los dos gana por inasistencia');
         }
+
+        for (const p of pendientes) {
+          p.estado = 'cancelada';
+          p.motivo = 'inasistencia';
+          p.resultado = null;
+          p.ganador = null;
+          p.finalizadaEn = ahora;
+        }
+        const base = pendientes.find((p) => (p.juego || 1) === 1) || pendientes[0];
+        base.estado = 'ganada';
+        base.ganador = elegido;
+        base.motivo = 'inasistencia';
+        base.resultado = mismoNombre(elegido, base.blanco) ? 'blancas' : 'negras';
+        base.finalizadaEn = ahora;
+      } else if (tipo === 'anular') {
+        if (juegos.some((p) => p.estado === 'ganada' || p.estado === 'tablas')) {
+          throw errorResolucion('cruce_empezado',
+            'El cruce ya tiene partidas jugadas: resuélvelo por inasistencia');
+        }
+
+        const fuera = new Set(nombres.map((n) => String(n).trim().toLowerCase()));
+        const quedan = actual.jugadores.filter(
+          (j) => !j.eliminado && !fuera.has(String(j.nombre).trim().toLowerCase()));
+        if (!quedan.length) {
+          throw errorResolucion('sin_rival',
+            'Anular dejaría el torneo sin jugadores: usa la inasistencia');
+        }
+
+        for (const p of pendientes) {
+          p.estado = 'cancelada';
+          p.motivo = 'anulada';
+          p.resultado = null;
+          p.ganador = null;
+          p.finalizadaEn = ahora;
+        }
+        for (const jugador of actual.jugadores) {
+          if (fuera.has(String(jugador.nombre).trim().toLowerCase())) {
+            jugador.eliminado = true;
+          }
+        }
+      } else {
+        throw errorResolucion('tipo_invalido', 'Tipo de resolución no válido');
       }
 
-      if (clasificados.length <= 1) {
-        torneo.estado = 'finalizado';
-        torneo.campeon = clasificados[0] || null;
-        torneo.finalizadoEn = new Date().toISOString();
-        await guardar(torneo);
-        return { gestionada: true, tipo: 'campeon', campeon: torneo.campeon, torneo: publico(torneo) };
-      }
-
-      const nuevas = await iniciarRonda(torneo, clasificados, partida.ronda + 1);
-      await guardar(torneo);
+      const ronda = actual.ronda;
+      const avance = await avanzarRonda(actual, ronda);
+      await guardar(actual);
+      const base = avance || { tipo: 'resultado', torneo: publico(actual) };
       return {
-        gestionada: true,
-        tipo: 'nueva-ronda',
-        ronda: torneo.ronda,
-        partidas: nuevas.length,
-        torneo: publico(torneo)
+        ...base,
+        matchId,
+        ronda,
+        roomCode: ida.roomCode,
+        blanco: ida.blanco,
+        negro: ida.negro,
+        resolucion: tipo
       };
+    });
+  }
+
+  function errorResolucion(codigo, mensaje) {
+    const error = new Error(mensaje);
+    error.code = codigo;
+    return error;
+  }
+
+  /*
+   * Cruces pendientes que nadie ha abierto. Se avisa al grupo una vez a las
+   * 24 h y luego cada 72 h, para que el administrador lo resuelva.
+   */
+  async function avisosSinEmpezar({ horas = 24, repetirHoras = 72, now = Date.now() } = {}) {
+    return conBloqueo(async () => {
+      await cargar();
+      if (!actual || actual.estado !== 'en_curso') return [];
+
+      const avisos = [];
+      let cambios = false;
+      for (const p of actual.partidas) {
+        if (p.estado !== 'pendiente' || Number.isFinite(p.iniciadaEn)) continue;
+        const creada = Date.parse(p.creadaEn);
+        if (!Number.isFinite(creada)) continue;
+
+        const sinEmpezarHoras = (now - creada) / 3600000;
+        if (sinEmpezarHoras < horas) continue;
+        const ultimo = p.avisoIncomparecenciaEn;
+        if (Number.isFinite(ultimo) && now - ultimo < repetirHoras * 3600000) continue;
+
+        p.avisoIncomparecenciaEn = now;
+        cambios = true;
+        avisos.push({
+          roomCode: p.roomCode,
+          matchId: p.matchId,
+          ronda: p.ronda,
+          juego: p.juego || 1,
+          blanco: p.blanco,
+          negro: p.negro,
+          horas: Math.floor(sinEmpezarHoras)
+        });
+      }
+      if (cambios) await guardar(actual);
+      return avisos;
     });
   }
 
@@ -665,10 +853,15 @@ function crearTorneoManager(options = {}) {
 
       const vencidos = [];
       for (const [, juegos] of cruces) {
-        const inicio = Math.min(...juegos.map((p) => new Date(p.creadaEn).getTime()));
-        if (!Number.isFinite(inicio) || now - inicio < limite) continue;
+        // Solo cuenta el tiempo desde que el desempate empezó: si nadie lo
+        // abrió, no se convierte ni caduca.
+        const iniciadas = juegos.filter((p) => Number.isFinite(p.iniciadaEn));
+        if (!iniciadas.length) continue;
+        const inicio = Math.min(...iniciadas.map((p) => p.iniciadaEn));
+        if (now - inicio < limite) continue;
         for (const p of juegos) {
           if (p.estado !== 'pendiente' || p.ritmo !== 'vivo') continue;
+          if (!Number.isFinite(p.iniciadaEn)) continue;
           p.ritmo = 'correspondencia';
           vencidos.push({ roomCode: p.roomCode, matchId: p.matchId, ronda: p.ronda });
         }
@@ -683,6 +876,9 @@ function crearTorneoManager(options = {}) {
     cargar,
     crearTorneo,
     alTerminar,
+    marcarIniciada,
+    resolverCruce,
+    avisosSinEmpezar,
     desempatesVencidos,
     esSalaDeTorneo,
     obtenerActual,

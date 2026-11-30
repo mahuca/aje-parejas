@@ -168,6 +168,13 @@
       padding: 10px 13px; background: var(--panel-2); font-size: 14px;
     }
     .sorteo-lista .vs { color: var(--ambar); font-weight: 700; }
+    .cruce-parado {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      justify-content: space-between; border: 1px solid var(--borde);
+      border-radius: 10px; padding: 10px 13px; background: var(--panel-2);
+      margin-top: 10px; font-size: 14px;
+    }
+    .cruce-parado .acciones-partida { display: flex; flex-wrap: wrap; gap: 6px; }
     footer { text-align: center; color: var(--suave); font-size: 12px; padding-bottom: 24px; }
   </style>
 </head>
@@ -219,6 +226,12 @@
     <section id="cuadroSeccion">
       <h2>Cuadro del torneo</h2>
       <div id="cuadro"><p class="vacío">Todavía no hay ningún torneo. Crea uno para empezar.</p></div>
+    </section>
+
+    <section id="resolverSeccion" hidden>
+      <h2>Cruces parados</h2>
+      <p class="ayuda">Nadie ha entrado en la sala, así que el reloj no corre y no se puede ganar por tiempo. Resuelve el cruce a mano: da la victoria a quien sí se presentó (<strong>inasistencia</strong>) o anula el cruce si no aparece ninguno.</p>
+      <div id="crucesParados"></div>
     </section>
 
     <section>
