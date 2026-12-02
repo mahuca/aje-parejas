@@ -1353,6 +1353,32 @@ test('alta: abrir y cerrar la ventana desde el panel', async (t) => {
   assert.equal((await cerrar.json()).abierta, false);
 });
 
+test('alta: el contador solo cuenta a los jugadores activos', async (t) => {
+  const store = createMemoryStore();
+  const { instance, base } = await boot(store);
+  t.after(() => cleanup(instance));
+
+  await enrollment(store, { abierta: false });
+
+  let estado = await fetch(base + '/api/admin/enrollment').then(r => r.json());
+  assert.equal(estado.jugadores, 6);
+  assert.equal(estado.sinClave, 6);
+
+  // Un jugador de baja no debe aparecer como pendiente de clave.
+  await store.setPlayerActiva('alberto', false);
+  estado = await fetch(base + '/api/admin/enrollment').then(r => r.json());
+  assert.equal(estado.jugadores, 5);
+  assert.equal(estado.sinClave, 5);
+
+  // Con clave los cinco activos, el panel queda en "todos con clave".
+  for (const id of ['manuel', 'fernan', 'alvaro', 'alejandro', 'abuelo']) {
+    await store.setPlayerPinHash(id, 'hash-de-prueba');
+  }
+  estado = await fetch(base + '/api/admin/enrollment').then(r => r.json());
+  assert.equal(estado.jugadores, 5);
+  assert.equal(estado.sinClave, 0);
+});
+
 test('alta: una ventana caducada cuenta como cerrada', async (t) => {
   const store = createMemoryStore();
   const { instance, base } = await boot(store);

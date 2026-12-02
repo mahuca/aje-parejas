@@ -12,7 +12,7 @@
 | Instalar dependencias | `npm install` |
 | Iniciar servidor (producción) | `npm start` |
 | Modo desarrollo (auto-reload) | `npm run dev` |
-| Ejecutar tests (157 tests) | `npm test` |
+| Ejecutar tests (158 tests) | `npm test` |
 | Crear roster en Postgres | `npm run init-db` |
 | Ver cola de notificaciones (admin) | `curl -H "x-admin-token: $ADMIN_TOKEN" "https://<url>/api/telegram/queue"` |
 | Health check | `curl https://<url>/healthz` |
@@ -26,7 +26,7 @@
 - **Servidor:** `server.js` — entrada Node/Express + Socket.IO. Escucha en `PORT=3001`.
 - **Rutas principales:** `corespon/server/server.js` (HTTP + Socket.IO), `corespon/server/rooms.js` (reglas de sala), `corespon/server/db.js` (store), `corespon/server/classification.js` (ranking 1500±25), `corespon/server/telegram.js` (notificaciones Telegram).
 - **Cliente:** `corespon/public/` — HTML/JS del tablero (`corespon.html`, `online-core.js`, `corespon.js`).
-- **Tests:** `corespon/tests/server.test.js` (integración general) y `corespon/tests/torneo.test.js` (sorteo, bye por sorteo, marcador ida/vuelta, desempate en vivo y tope de 24 h, cruces sin empezar, resolución por inasistencia/anulación, avance de rondas y flujo real por socket). 157 en total. Se ejecutan con `cd corespon && node --test tests/*.test.js`.
+- **Tests:** `corespon/tests/server.test.js` (integración general) y `corespon/tests/torneo.test.js` (sorteo, bye por sorteo, marcador ida/vuelta, desempate en vivo y tope de 24 h, cruces sin empezar, resolución por inasistencia/anulación, avance de rondas y flujo real por socket). 158 en total. Se ejecutan con `cd corespon && node --test tests/*.test.js`.
 
 ---
 
@@ -87,7 +87,7 @@
 - El admin puede **asignar** (`{ pin: "1234" }`) o **borrar** (`{ pin: null }`) la clave de un jugador, y ver `tieneClave` en el listado. Borrar la clave de alguien que está jugando no le expulsa.
 - Se guarda `sha256(nombre + ':' + pin + PIN_PEPPER)`, nunca en claro. 5 fallos seguidos → bloqueo 10 min (`rate_limited`).
 - `POST /api/admin/rotate-seats` cambia los tokens de las salas abiertas: deja fuera cualquier sesión antigua con un nombre ajeno **sin tocar** FEN, PGN, plazos ni turno. Es el paso obligatorio al activar las claves con partidas en curso.
-- Orden de puesta en marcha: deploy → **abrir alta 2 h** → **cerrar sesiones abiertas** → avisar a los 6 → verificar "6 de 6 con clave" en el panel → **cerrar el alta**.
+- Orden de puesta en marcha: deploy → **abrir alta 2 h** → **cerrar sesiones abiertas** → avisar a los 6 → verificar "6 de 6 con clave" en el panel (el contador solo mira a los activos) → **cerrar el alta**.
 - Endpoints del alta: `GET /api/admin/enrollment` (estado + `sinClave`) y `POST /api/admin/enrollment` (`{ abrir: true, horas: 1..168 }` o `{ abrir: false }`). La hora de cierre se guarda en `corespon_ajustes` y sobrevive a los reinicios.
 
 ### Sesión y recarga
@@ -125,7 +125,7 @@
 
 ### Tests
 
-- 157 tests en verde: integración general en `server.test.js` y torneo en `torneo.test.js` (sorteo y bye aleatorio, marcador ida/vuelta, desempate en vivo con tope de 24 h, cruces sin empezar y resolución manual, avance de rondas y campeón, flujo real por socket).
+- 158 tests en verde: integración general en `server.test.js` y torneo en `torneo.test.js` (sorteo y bye aleatorio, marcador ida/vuelta, desempate en vivo con tope de 24 h, cruces sin empezar y resolución manual, avance de rondas y campeón, flujo real por socket).
 - Los tests usan `pg-mem` (Postgres en memoria) y un proveedor falso de notificaciones.
 - Para testear contra Neon antes de fiar una migración, conviene tener `DATABASE_URL` puesta.
 - Ejecutar: `cd corespon && node --test tests/*.test.js`.
@@ -155,6 +155,6 @@
 - Servidor: `corespon:leave` con `resign:false` solo desconecta el asiento; solo `resign:true` rinde.
 - Etiquetas: `"<rival> aún no ha entrado"` / `"Rival sin conexión (la partida sigue)"`.
 - Bug del aviso de turno: ahora avisa al jugador que le toca, no al que se movió.
-- 157 tests en verde tras el cambio a ida y vuelta con desempate en vivo y resolución manual de cruces sin empezar.
+- 158 tests en verde tras el cambio a ida y vuelta con desempate en vivo y resolución manual de cruces sin empezar.
 
 ---

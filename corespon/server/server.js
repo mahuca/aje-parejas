@@ -1083,6 +1083,23 @@ function createServer(options = {}) {
     return hasta !== null && hasta > now;
   }
 
+  /*
+   * Estado que pinta el panel de administración. Solo cuenta a los jugadores
+   * activos: los de baja no van a jugar y no deben salir como "sin clave".
+   */
+  async function estadoAlta() {
+    const hasta = await altaClavesHasta();
+    const abierta = hasta !== null && hasta > Date.now();
+    const jugadores = (await store.getPlayers()).filter(p => p.activa !== false);
+
+    return {
+      abierta,
+      hasta: abierta ? new Date(hasta).toISOString() : null,
+      jugadores: jugadores.length,
+      sinClave: jugadores.filter(p => !p.pinHash).length
+    };
+  }
+
   async function abrirAltaClaves(horas) {
     const horasNum = Number.isFinite(horas) && horas > 0 ? horas : 0;
     const hasta = Date.now() + horasNum * 60 * 60 * 1000;
@@ -1472,17 +1489,7 @@ function createServer(options = {}) {
     try {
       if (!esAdmin(req)) return res.status(401).json({ ok: false, error: 'No autorizado' });
 
-      const hasta = await altaClavesHasta();
-      const abierta = hasta !== null && hasta > Date.now();
-      const jugadores = await store.getPlayers();
-
-      res.json({
-        ok: true,
-        abierta,
-        hasta: abierta ? new Date(hasta).toISOString() : null,
-        jugadores: jugadores.length,
-        sinClave: jugadores.filter(p => !p.pinHash).length
-      });
+      res.json({ ok: true, ...(await estadoAlta()) });
     } catch (error) {
       res.status(500).json({ ok: false, error: error.message });
     }
@@ -1510,7 +1517,7 @@ function createServer(options = {}) {
 
       const hasta = await altaClavesHasta();
       const abierta = hasta !== null && hasta > Date.now();
-      const jugadores = await store.getPlayers();
+      const jugadores = (await store.getPlayers()).filter(p => p.activa !== false);
 
       res.json({
         ok: true,
