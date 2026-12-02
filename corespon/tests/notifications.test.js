@@ -286,3 +286,20 @@ test('mensajes: el fin incluye el rating cuando se pasa', async () => {
   assert.match(texto, /Manuel gana/);
   assert.match(texto, /Rating: Manuel 1525 · Fernan 1475/);
 });
+
+test('mensajes: los avisos sin enlace se distinguen de aje-corespon', async () => {
+  // El grupo de Telegram es el mismo que usa aje-corespon. Los mensajes con
+  // enlace se distinguen por el host; los que no lo llevan necesitan la marca.
+  const casos = [
+    ['prorroga', { jugador: 'Manuel', code: 'ABC234', fecha: '4/12, 08:30' }],
+    ['tiempo', { jugador: 'Manuel', code: 'ABC234' }],
+    ['fin', { resultado: 'Manuel gana a Fernan', code: 'ABC234', ratingLine: '' }],
+    ['resolucion', { texto: 'Gana Manuel', ronda: 1, matchId: 'm1' }]
+  ];
+
+  for (const [tipo, vars] of casos) {
+    const texto = await formatMessage(tipo, vars, 'https://aje.example');
+    assert.match(texto, /· Parejas/, `${tipo} debe llevar la marca del torneo`);
+    assert.doesNotMatch(texto, /aje-corespon/, `${tipo} no debe apuntar a la otra app`);
+  }
+});

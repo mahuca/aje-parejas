@@ -38,15 +38,20 @@ const MESSAGES = {
     'la partida ${code}: *${tiempo}*.\n\nEntra a jugar: ' +
     '${host}/corespon/${code}',
 
+  /*
+   * Las plantillas sin enlace llevan "· Parejas" en el título: el grupo de
+   * Telegram es el mismo que usa aje-corespon y, sin la marca, estos avisos
+   * eran indistinguibles de los de la otra app.
+   */
   prorroga:
-    '♟ *Prórroga de ${jugador}*\n\nLa partida ${code} se ha ampliado. ' +
+    '♟ *Prórroga de ${jugador} · Parejas*\n\nLa partida ${code} se ha ampliado. ' +
     'Tienes hasta ${fecha} para mover.',
 
   tiempo:
-    '☠ *Tiempo agotado*\n\n${jugador} ha perdido por tiempo la partida ${code}.',
+    '☠ *Tiempo agotado · Parejas*\n\n${jugador} ha perdido por tiempo la partida ${code}.',
 
   fin:
-    '♟ *Partida terminada*\n\n${resultado} en la partida ${code}.${ratingLine}',
+    '♟ *Partida terminada · Parejas*\n\n${resultado} en la partida ${code}.${ratingLine}',
 
   vuelta:
     '♟ *Partida de vuelta, ${jugador}*\n\nJuegas con ${color} contra ${rival} ' +
@@ -70,7 +75,7 @@ const MESSAGES = {
     'Resuélvelo en ${host}/parejas: victoria por inasistencia o anular el cruce.',
 
   resolucion:
-    '✅ *Cruce resuelto*\n\n${texto}\n\nRonda ${ronda} · ${matchId}.'
+    '✅ *Cruce resuelto · Parejas*\n\n${texto}\n\nRonda ${ronda} · ${matchId}.'
 };
 
 // ============================ TELEGRAM ============================
