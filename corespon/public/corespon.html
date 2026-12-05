@@ -341,6 +341,21 @@
                   aria-label="Volver al presente" title="Volver al presente">Ahora</button>
         </div>
 
+        <!-- Jugada preparada: se ve en el tablero, pero no se envía hasta confirmar -->
+        <div id="confirmMoveBar" class="confirm-move-bar" hidden>
+          <p id="confirmMoveText" class="confirm-move-text" aria-live="polite">
+            Jugada preparada
+          </p>
+          <div class="confirm-move-actions">
+            <button id="confirmMoveBtn" class="btn btn-primary btn-sm" type="button">
+              Confirmar jugada
+            </button>
+            <button id="cancelMoveBtn" class="btn btn-ghost btn-sm" type="button">
+              Deshacer
+            </button>
+          </div>
+        </div>
+
         <div class="move-list-wrap">
           <div id="moveList" class="move-list" aria-label="Jugadas de la partida"></div>
           <p id="timeSummary" class="time-summary" hidden></p>

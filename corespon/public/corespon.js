@@ -117,6 +117,10 @@
     moveLiveBtn: document.getElementById('moveLiveBtn'),
     moveViewLabel: document.getElementById('moveViewLabel'),
     moveList: document.getElementById('moveList'),
+    confirmMoveBar: document.getElementById('confirmMoveBar'),
+    confirmMoveText: document.getElementById('confirmMoveText'),
+    confirmMoveBtn: document.getElementById('confirmMoveBtn'),
+    cancelMoveBtn: document.getElementById('cancelMoveBtn'),
     toast: document.getElementById('toast'),
     partidasSection: document.getElementById('partidasSection'),
     partidasList: document.getElementById('partidasList'),
@@ -155,6 +159,10 @@
   let legalMoves = [];
   let drag = null;
   let pendingPromotion = null;
+  // Jugada elegida pero sin confirmar: se ve en el tablero y no se envía
+  // hasta que el jugador pulsa «Confirmar jugada».
+  let pendingMove = null;
+  let confirmBarVisible = false;
   let movePending = false;
   // Resultado de la partida que acaba de terminar y color de la vuelta que
   // el servidor ha creado sola. Se usa para enseñar la tarjeta de "partida
@@ -331,6 +339,7 @@
     updateUrl(room.code, isSpectator ? '?ver=1' : '');
     clearSelection();
     pendingPromotion = null;
+    pendingMove = null;
     movePending = false;
     el.promotionOverlay.hidden = true;
     vista = null;
@@ -375,9 +384,23 @@
     return vista === null;
   }
 
+  /*
+   * Posición que se ve cuando hay una jugada sin confirmar. Se aplica en el
+   * navegador para que el jugador compruebe cómo queda antes de enviarla; el
+   * servidor no sabe nada hasta que se confirma.
+   */
+  function estadoPendiente() {
+    if (!pendingMove || !room || vista !== null) return null;
+    const resultado = E.validateAndApply(
+      room.state, pendingMove.from, pendingMove.to, pendingMove.promotion
+    );
+    return resultado.ok ? resultado.state : null;
+  }
+
   function estadoVista() {
     if (!room) return null;
-    return vista === null ? room.state : estadoEnJugada(vista);
+    if (vista !== null) return estadoEnJugada(vista);
+    return estadoPendiente() || room.state;
   }
 
   /*
@@ -392,6 +415,7 @@
       vista = Math.max(0, numero);
     }
     clearSelection();
+    pendingMove = null;
     render();
   }
 
@@ -472,6 +496,15 @@
           const { from, to } = estado.lastMove;
           if (from[0] === row && from[1] === col) square.classList.add('last-move');
           if (to[0] === row && to[1] === col) square.classList.add('last-move', 'last-move-to');
+        }
+
+        // Jugada preparada: origen y destino marcados para que se vea que aún
+        // no está enviada.
+        if (pendingMove && vista === null) {
+          const [fromRow, fromCol] = pendingMove.from;
+          const [toRow, toCol] = pendingMove.to;
+          if (fromRow === row && fromCol === col) square.classList.add('pending-from');
+          if (toRow === row && toCol === col) square.classList.add('pending-to');
         }
 
         if (selected && selected.row === row && selected.col === col) {
@@ -762,6 +795,11 @@
       return;
     }
 
+    if (pendingMove) {
+      el.statusText.textContent = 'Jugada preparada: confírmala o deshazla.';
+      return;
+    }
+
     const parts = [];
     const chip = document.createElement('span');
     chip.className = 'turn-chip ' + room.state.turn;
@@ -975,6 +1013,46 @@
     renderOverlays();
     renderPlazoCard();
     renderVivoCard();
+    renderConfirmBar();
+  }
+
+  /*
+   * Barra de confirmación de la jugada preparada. Se oculta al confirmar, al
+   * deshacer, al cambiar de vista o si llega una posición en la que la jugada
+   * ya no vale.
+   */
+  function renderConfirmBar() {
+    if (!el.confirmMoveBar) return;
+
+    const jugada = (pendingMove && !isSpectator && room) ? pendingMove : null;
+    if (!jugada) {
+      el.confirmMoveBar.hidden = true;
+      confirmBarVisible = false;
+      return;
+    }
+
+    const resultado = E.validateAndApply(
+      room.state, jugada.from, jugada.to, jugada.promotion
+    );
+    if (!resultado.ok) {
+      pendingMove = null;
+      el.confirmMoveBar.hidden = true;
+      confirmBarVisible = false;
+      return;
+    }
+
+    el.confirmMoveBar.hidden = false;
+    el.confirmMoveText.textContent = resultado.move.notation + ' · jugada preparada';
+
+    // En el móvil la barra puede quedar por debajo del pliegue: al aparecer se
+    // lleva a la vista lo justo para que se vea «Confirmar jugada».
+    if (!confirmBarVisible) {
+      confirmBarVisible = true;
+      requestAnimationFrame(() => {
+        if (el.confirmMoveBar.hidden) return;
+        el.confirmMoveBar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
+    }
   }
 
   // ==================== RESULTADO ====================
@@ -1100,6 +1178,10 @@
       return;
     }
 
+    // Tocar el tablero con una jugada preparada la descarta: así se vuelve
+    // atrás sin buscar el botón y se puede elegir otra pieza.
+    if (pendingMove) descartarJugada(true);
+
     if (!canInteract()) {
       const piece = room.state.board[row][col];
       if (isSpectator) {
@@ -1167,7 +1249,40 @@
       return true;
     }
 
-    sendMove(selected, { row, col });
+    prepararJugada(selected, { row, col });
+    return true;
+  }
+
+  /*
+   * Deja la jugada preparada en el tablero. No se envía hasta confirmar, así
+   * que se puede deshacer sin gastar el turno.
+   */
+  function prepararJugada(from, to, promotion) {
+    pendingMove = {
+      from: [from.row, from.col],
+      to: [to.row, to.col],
+      promotion: promotion || null
+    };
+    clearSelection();
+    render();
+  }
+
+  function confirmarJugada() {
+    if (!pendingMove || movePending || !room) return;
+    const jugada = pendingMove;
+    pendingMove = null;
+    sendMove(
+      { row: jugada.from[0], col: jugada.from[1] },
+      { row: jugada.to[0], col: jugada.to[1] },
+      jugada.promotion || undefined
+    );
+  }
+
+  function descartarJugada(silencioso) {
+    if (!pendingMove) return false;
+    pendingMove = null;
+    render();
+    if (!silencioso) showToast('Jugada descartada');
     return true;
   }
 
@@ -1308,7 +1423,7 @@
     pendingPromotion = null;
     el.promotionOverlay.hidden = true;
     if (!promotion) return;
-    sendMove(promotion.from, promotion.to, type.toLowerCase());
+    prepararJugada(promotion.from, promotion.to, type.toLowerCase());
   }
 
   function cancelPromotion() {
@@ -2547,6 +2662,7 @@
     myColor = null;
     vista = null;
     pendingPromotion = null;
+    pendingMove = null;
     vueltaInfo = null;
     movePending = false;
     clearSelection();
@@ -2608,6 +2724,13 @@
     // vuelve al presente.
     if (vista !== null && vista >= (payload.history || []).length) vista = null;
 
+    // Una jugada preparada deja de valer si la posición ya no la admite.
+    if (pendingMove && !E.validateAndApply(
+      payload.state, pendingMove.from, pendingMove.to, pendingMove.promotion
+    ).ok) {
+      pendingMove = null;
+    }
+
     if (!myColor && !isSpectator) {
       const session = O.getSession();
       if (session) myColor = session.color;
@@ -2617,6 +2740,7 @@
       // El servidor ha creado la vuelta sola y ya ha cambiado los colores.
       vueltaInfo = isSpectator ? null : { status: prevStatus, color: myColor };
       pendingPromotion = null;
+      pendingMove = null;
       movePending = false;
       vista = null;
       el.promotionOverlay.hidden = true;
@@ -2646,6 +2770,7 @@
     myColor = null;
     vista = null;
     pendingPromotion = null;
+    pendingMove = null;
     vueltaInfo = null;
     movePending = false;
     clearSelection();
@@ -2661,6 +2786,7 @@
     myColor = payload.color;
     orientation = payload.color;
     pendingPromotion = null;
+    pendingMove = null;
     movePending = false;
     clearSelection();
     el.promotionOverlay.hidden = true;
@@ -2677,6 +2803,7 @@
       orientation = payload.color;
       clearSelection();
       pendingPromotion = null;
+      pendingMove = null;
       el.promotionOverlay.hidden = true;
     }
     if (el.gameScreen.hidden) {
@@ -2861,7 +2988,13 @@
         && destino.closest('input, select, textarea, [contenteditable="true"]')) {
       return;
     }
-    if (event.key === 'ArrowLeft') {
+    if (event.key === 'Enter' && pendingMove && !pendingPromotion) {
+      event.preventDefault();
+      confirmarJugada();
+    } else if (event.key === 'Escape' && pendingMove) {
+      event.preventDefault();
+      descartarJugada();
+    } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
       moverVista(-1);
     } else if (event.key === 'ArrowRight') {
@@ -2878,6 +3011,9 @@
     vueltaInfo = null;
     renderOverlays();
   });
+
+  if (el.confirmMoveBtn) el.confirmMoveBtn.addEventListener('click', confirmarJugada);
+  if (el.cancelMoveBtn) el.cancelMoveBtn.addEventListener('click', () => descartarJugada());
 
   el.board.addEventListener('pointerdown', onBoardPointerDown);
   document.addEventListener('pointermove', onPointerMove);

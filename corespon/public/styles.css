@@ -715,6 +715,20 @@ input:focus {
 .square.last-move.last-move-to {
   box-shadow: inset 0 0 0 3px rgba(240, 178, 52, 0.95);
 }
+/* Jugada preparada sin confirmar: verde, para no confundirla con la última
+   jugada (ámbar) ni con jaque (rojo). Los selectores combinados con
+   `.last-move` evitan que el ámbar gane por especificidad: la previsualización
+   también es «la última jugada» del estado que se está mostrando. */
+.square.pending-from,
+.square.last-move.pending-from {
+  background-image: none;
+  box-shadow: inset 0 0 0 3px rgba(126, 214, 165, 0.95);
+}
+.square.pending-to,
+.square.last-move.pending-to {
+  background-image: linear-gradient(rgba(126, 214, 165, 0.55), rgba(126, 214, 165, 0.55));
+  box-shadow: inset 0 0 0 3px rgba(126, 214, 165, 0.95);
+}
 .square.check {
   background-image: linear-gradient(rgba(224, 91, 77, 0.58), rgba(224, 91, 77, 0.58));
 }
@@ -988,6 +1002,41 @@ input:focus {
 .move-nav-btn:disabled {
   opacity: 0.34;
   cursor: default;
+}
+
+/* Jugada preparada: confirmar o deshacer antes de enviarla al servidor. */
+.confirm-move-bar {
+  width: var(--board-size);
+  margin: 0 auto;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(126, 214, 165, 0.09);
+  border: 1px solid rgba(126, 214, 165, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.confirm-move-text {
+  margin: 0;
+  color: #d9f7e6;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.confirm-move-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.confirm-move-bar .btn-sm { padding: 6px 12px; font-size: 0.74rem; }
+
+@media (max-width: 520px) {
+  .confirm-move-bar { flex-direction: column; align-items: stretch; }
+  .confirm-move-actions { justify-content: flex-end; }
 }
 
 .move-nav-live {
